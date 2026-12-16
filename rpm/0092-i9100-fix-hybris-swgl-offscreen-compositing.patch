@@ -1,0 +1,82 @@
+diff --git a/gfx/gl/GLContextProviderEGL.cpp b/gfx/gl/GLContextProviderEGL.cpp
+index 3a2af53..065a5a6 100644
+--- a/gfx/gl/GLContextProviderEGL.cpp
++++ b/gfx/gl/GLContextProviderEGL.cpp
+@@ -421,6 +421,27 @@ already_AddRefed<GLContext> GLContextEGLFactory::Create(
+   const EGLDisplay appDisplay = GetAppDisplay();
+   if (appDisplay != EGL_NO_DISPLAY) {
+     const bool isHybris = IsHybrisDisplay(*lib, appDisplay);
++    // SWGL only needs GLES2 for its hardware compositor. Legacy hybris
++    // drivers need a real surface even when no native window is supplied.
++    if (isHybris && !aWindow && !aHardwareWebRender) {
++      auto display = lib->GetActiveDisplay(appDisplay);
++      if (!display) {
++        display = lib->CreateBorrowedDisplay(appDisplay, &failureId);
++      }
++      if (display) {
++        RefPtr<GLContextEGL> gl = GLContextEGL::CreateWithoutSurfaceForApi(
++            display, {CreateContextFlags::NONE}, /* useGles */ true,
++            &failureId);
++        if (gl) {
++          gfxCriticalNote << "Hybris SWGL compositor GLES context: "
++                          << gl->Version();
++          return gl.forget();
++        }
++      }
++      gfxCriticalNote << "Hybris SWGL compositor context failed: "
++                      << failureId.get();
++      return nullptr;
++    }
+     if (const auto active = lib->GetActiveDisplay(appDisplay)) {
+       if (!isHybris &&
+           active->mOwnership != EglDisplay::Ownership::Borrowed) {
+diff --git a/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp b/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
+index 00ae03f..2a4d268 100644
+--- a/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
+@@ -17,6 +17,10 @@
+ #include "mozilla/widget/CompositorWidget.h"
+ #include "OGLShaderProgram.h"
+ 
++#ifdef MOZ_EMBEDLITE
++#  include "SharedSurfaceEGL.h"
++#endif
++
+ #ifdef MOZ_WIDGET_ANDROID
+ #  include "mozilla/java/GeckoSurfaceTextureWrappers.h"
+ #  include "mozilla/webrender/RenderAndroidHardwareBufferTextureHost.h"
+@@ -177,7 +181,33 @@ void RenderCompositorOGLSWGL::DestroyEGLSurface() {
+ 
+ bool RenderCompositorOGLSWGL::BeginFrame() {
+   MOZ_ASSERT(!mInFrame);
+-  RenderCompositorLayersSWGL::BeginFrame();
++#ifdef MOZ_EMBEDLITE
++  if (mWidget->IsEmbedLiteOffscreen()) {
++    auto* context = GetGLContext();
++    const auto size = GetBufferSize().ToUnknownSize();
++    if (size.IsEmpty() || !context->MakeCurrent()) {
++      return false;
++    }
++    if (!context->Screen()) {
++      if (context->GetContextType() != gl::GLContextType::EGL) {
++        return false;
++      }
++      auto factory = gl::SurfaceFactory_EGLImage::Create(*context);
++      if (!factory || !context->CreateOffscreenDefaultFb(size)) {
++        gfxCriticalNoteOnce << "Failed to create SWGL offscreen EGLImage target";
++        return false;
++      }
++      context->Screen()->Morph(std::move(factory));
++    }
++    if (!context->ResizeScreenBuffer(size)) {
++      gfxCriticalNoteOnce << "Failed to resize SWGL offscreen EGLImage target";
++      return false;
++    }
++  }
++#endif
++  if (!RenderCompositorLayersSWGL::BeginFrame()) {
++    return false;
++  }
+ 
+ #ifdef MOZ_WIDGET_ANDROID
+   java::GeckoSurfaceTexture::DestroyUnused((int64_t)GetGLContext());
