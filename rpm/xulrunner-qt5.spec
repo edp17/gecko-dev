@@ -533,7 +533,28 @@ ln -s %{mozappdir}/libxul.so ${RPM_BUILD_ROOT}%{mozappdirdev}/sdk/lib/libxul.so
 # Use the system hunspell dictionaries
 %{__rm} -rf ${RPM_BUILD_ROOT}%{mozappdir}/dictionaries
 ln -s %{_datadir}/myspell ${RPM_BUILD_ROOT}%{mozappdir}/dictionaries
-mkdir ${RPM_BUILD_ROOT}%{mozappdir}/defaults
+
+# Samsung Galaxy S II rendering compatibility
+mkdir -p "%{buildroot}%{mozappdir}/defaults/pref"
+
+cat > "%{buildroot}%{mozappdir}/defaults/pref/i9100-rendering.js" <<'EOF'
+// Samsung Galaxy S II - Mali-400 MP / GLES 2.0 compatibility
+
+// WebRender and OpenGL compositing
+pref("gfx.webrender.software", true);
+pref("gfx.webrender.software.opengl", true);
+
+// Rendering corruption workaround
+pref("gfx.webrender.debug.force-picture-invalidation", true);
+
+// Touch coordinate and scrolling compatibility
+pref("layout.css.devPixelsPerPx", "1.0");
+
+// Temporary rendering cache workarounds
+pref("gfx.webrender.enable-item-cache", false);
+pref("gfx.webrender.scissored-cache-clears.enabled", false);
+pref("gfx.webrender.allow-partial-present-buffer-age", false);
+EOF
 
 %if !%{system_nss}
 # symlink to the system libnssckbi.so (CA trust library). It is replaced by
@@ -552,6 +573,8 @@ touch /var/lib/_MOZEMBED_CACHE_CLEAN_
 %files
 %dir %{mozappdir}
 %dir %{mozappdir}/defaults
+%dir %{mozappdir}/defaults/pref
+%{mozappdir}/defaults/pref/i9100-rendering.js
 %{mozappdir}/*.so
 %{mozappdir}/omni.ja
 %{mozappdir}/dependentlibs.list
@@ -568,6 +591,8 @@ touch /var/lib/_MOZEMBED_CACHE_CLEAN_
 %{_bindir}/*
 %{mozappdir}/*
 %exclude %dir %{mozappdir}/defaults
+%exclude %dir %{mozappdir}/defaults/pref
+%exclude %{mozappdir}/defaults/pref/i9100-rendering.js
 %exclude %{mozappdir}/*.so
 %exclude %{mozappdir}/omni.ja
 %exclude %{mozappdir}/dependentlibs.list
