@@ -145,6 +145,7 @@ Patch89:     0089-Allow-EmbedLite-beforeunload-confirmation.patch
 Patch90:     0090-sailfishos-egl-Use-surfaceless-Qt-contexts-on-Mesa.patch
 Patch91:     0091-sailfishos-egl-Restrict-shared-context-fallback-to-c.patch
 Patch92:    0092-i9100-fix-hybris-swgl-offscreen-compositing.patch
+Patch93:    0093-i9100-publish-complete-swgl-frames.patch
 
 BuildRequires:  rust >= 1.66.0
 BuildRequires:  rust-std-static

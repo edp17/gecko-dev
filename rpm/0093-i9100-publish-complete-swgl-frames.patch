@@ -1,0 +1,136 @@
+diff --git a/gfx/webrender_bindings/RenderCompositor.h b/gfx/webrender_bindings/RenderCompositor.h
+index 89b0639..1e291ff 100644
+--- a/gfx/webrender_bindings/RenderCompositor.h
++++ b/gfx/webrender_bindings/RenderCompositor.h
+@@ -54,6 +54,10 @@ class RenderCompositor {
+   // @return a RenderedFrameId for the frame
+   virtual RenderedFrameId EndFrame(
+       const nsTArray<DeviceIntRect>& aDirtyRects) = 0;
++
++  // Whether EndFrame actually completed a composition into the back buffer.
++  // Offscreen embedders must not publish a new image when no frame was drawn.
++  virtual bool DidCompositeFrame() const { return true; }
+   // Returns false when waiting gpu tasks is failed.
+   // It might happen when rendering context is lost.
+   virtual bool WaitForGPU() { return true; }
+diff --git a/gfx/webrender_bindings/RenderCompositorLayersSWGL.cpp b/gfx/webrender_bindings/RenderCompositorLayersSWGL.cpp
+index 1e4550e..47fce10 100644
+--- a/gfx/webrender_bindings/RenderCompositorLayersSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorLayersSWGL.cpp
+@@ -59,6 +59,7 @@ bool RenderCompositorLayersSWGL::MakeCurrent() {
+ 
+ bool RenderCompositorLayersSWGL::BeginFrame() {
+   MOZ_ASSERT(!mInFrame);
++  mLastFrameComposited = false;
+   MakeCurrent();
+   mInFrame = true;
+   return true;
+@@ -161,6 +162,7 @@ RenderedFrameId RenderCompositorLayersSWGL::EndFrame(
+     const nsTArray<DeviceIntRect>& aDirtyRects) {
+   MOZ_ASSERT(mInFrame);
+   mInFrame = false;
++  mLastFrameComposited = mCompositingStarted;
+   if (mCompositingStarted) {
+     mCompositor->EndFrame();
+     mCompositingStarted = false;
+diff --git a/gfx/webrender_bindings/RenderCompositorLayersSWGL.h b/gfx/webrender_bindings/RenderCompositorLayersSWGL.h
+index 3cf6bb4..ee1ebbf 100644
+--- a/gfx/webrender_bindings/RenderCompositorLayersSWGL.h
++++ b/gfx/webrender_bindings/RenderCompositorLayersSWGL.h
+@@ -38,6 +38,7 @@ class RenderCompositorLayersSWGL : public RenderCompositor {
+   bool BeginFrame() override;
+   void CancelFrame() override;
+   RenderedFrameId EndFrame(const nsTArray<DeviceIntRect>& aDirtyRects) override;
++  bool DidCompositeFrame() const override { return mLastFrameComposited; }
+ 
+   bool SurfaceOriginIsTopLeft() override { return true; }
+ 
+@@ -180,6 +181,7 @@ class RenderCompositorLayersSWGL : public RenderCompositor {
+   nsTArray<FrameSurface> mFrameSurfaces;
+   bool mInFrame = false;
+   bool mCompositingStarted = false;
++  bool mLastFrameComposited = false;
+ 
+   layers::ScreenshotGrabber mProfilerScreenshotGrabber;
+ };
+diff --git a/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp b/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
+index 2a4d268..6394067 100644
+--- a/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
+@@ -286,7 +286,18 @@ void RenderCompositorOGLSWGL::GetCompositorCapabilities(
+   aCaps->max_update_rects = 0;
+ }
+ 
+-bool RenderCompositorOGLSWGL::RequestFullRender() { return mFullRender; }
++bool RenderCompositorOGLSWGL::RequestFullRender() {
++#ifdef MOZ_EMBEDLITE
++  // PublishFrame replaces the offscreen EGLImage back buffer. On GLES2
++  // hybris it does not preserve previous frame contents or buffer age.
++  // Composite the complete frame into each newly acquired buffer.
++  if (mWidget->IsEmbedLiteOffscreen() && GetGLContext()->Version() < 300) {
++    gfxCriticalNoteOnce << "i9100: full SWGL offscreen compositing enabled";
++    return true;
++  }
++#endif
++  return mFullRender;
++}
+ 
+ void RenderCompositorOGLSWGL::Pause() {
+ #ifdef MOZ_WIDGET_ANDROID
+diff --git a/gfx/webrender_bindings/RendererOGL.cpp b/gfx/webrender_bindings/RendererOGL.cpp
+index 81277ea..d25d514 100644
+--- a/gfx/webrender_bindings/RendererOGL.cpp
++++ b/gfx/webrender_bindings/RendererOGL.cpp
+@@ -154,6 +154,14 @@ RenderedFrameId RendererOGL::UpdateAndRender(
+     const Maybe<Range<uint8_t>>& aReadbackBuffer, bool* aNeedsYFlip,
+     RendererStats* aOutStats) {
+   mozilla::widget::WidgetRenderingContext widgetContext;
++#ifdef MOZ_EMBEDLITE
++  const bool embedLiteGles2SWGL =
++      mCompositor->GetWidget()->IsEmbedLiteOffscreen() &&
++      mCompositor->swgl() && mCompositor->gl() &&
++      mCompositor->gl()->Version() < 300;
++#else
++  constexpr bool embedLiteGles2SWGL = false;
++#endif
+ 
+ #if defined(XP_MACOSX)
+   widgetContext.mGL = mCompositor->gl();
+@@ -168,7 +176,10 @@ RenderedFrameId RendererOGL::UpdateAndRender(
+ 
+   if (mThread->IsHandlingDeviceReset() || !mCompositor->BeginFrame()) {
+     CheckGraphicsResetStatus("BeginFrame", /* aForce */ true);
+-    mCompositor->GetWidget()->PostRender(&widgetContext);
++    // EmbedLite PostRender publishes the back buffer, even on this error path.
++    if (!embedLiteGles2SWGL) {
++      mCompositor->GetWidget()->PostRender(&widgetContext);
++    }
+     return RenderedFrameId();
+   }
+ 
+@@ -194,7 +205,9 @@ RenderedFrameId RendererOGL::UpdateAndRender(
+   if (!rendered) {
+     mCompositor->CancelFrame();
+     RenderThread::Get()->HandleWebRenderError(WebRenderError::RENDER);
+-    mCompositor->GetWidget()->PostRender(&widgetContext);
++    if (!embedLiteGles2SWGL) {
++      mCompositor->GetWidget()->PostRender(&widgetContext);
++    }
+     return RenderedFrameId();
+   }
+ 
+@@ -226,7 +239,13 @@ RenderedFrameId RendererOGL::UpdateAndRender(
+ 
+   RenderedFrameId frameId = mCompositor->EndFrame(dirtyRects);
+ 
+-  mCompositor->GetWidget()->PostRender(&widgetContext);
++  // SWGL can finish without starting a composition, e.g. no dirty rects.
++  // Keep the previously published EGLImage rather than swap an unwritten FBO.
++  if (!embedLiteGles2SWGL || mCompositor->DidCompositeFrame()) {
++    mCompositor->GetWidget()->PostRender(&widgetContext);
++  } else {
++    gfxCriticalNoteOnce << "i9100: skipped publishing an undrawn SWGL frame";
++  }
+ 
+ #if defined(ENABLE_FRAME_LATENCY_LOG)
+   if (mFrameStartTime) {
