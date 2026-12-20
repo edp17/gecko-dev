@@ -1,0 +1,50 @@
+diff --git a/rpm/xulrunner-qt5.spec b/rpm/xulrunner-qt5.spec
+index 1bd56c0..84cf5cd 100644
+--- a/rpm/xulrunner-qt5.spec
++++ b/rpm/xulrunner-qt5.spec
+@@ -364,6 +364,27 @@ done
+ 
+ source "%BUILD_DIR"/rpm-shared.env
+ 
++cp -rf "%BASE_CONFIG" "%BUILD_DIR"/mozconfig
++
++# Keep system library toggles in the spec so OBS and local SDK builds use the
++# same switches, and avoid duplicate configure options from the base mozconfig.
++sed -i \
++    -e '/^ac_add_options --with-system-jpeg$/d' \
++    -e '/^ac_add_options --with-system-nspr$/d' \
++    -e '/^ac_add_options --with-system-nss$/d' \
++    "%BUILD_DIR"/mozconfig
++
++# ESR115 libxul debug sections are too large for the SailfishOS aarch64
++# debugedit/strip path. Build the packaged engine without C/C++ debug symbols;
++# Rust debug info is already disabled in the patch stack.
++sed -i \
++    -e '/^export MOZ_DEBUG_SYMBOLS=/d' \
++    -e '/^ac_add_options --enable-debug-symbols/d' \
++    "%BUILD_DIR"/mozconfig
++echo "ac_add_options --disable-debug-symbols" >> "%BUILD_DIR"/mozconfig
++
++export SFOS_SERIAL_GYP=1
++
+ # hack for when not using virtualenv
+ ln -sf "%BUILD_DIR"/config.status $PWD/build/config.status
+ 
+@@ -373,7 +394,7 @@ if [ ! -L "%BUILD_DIR"/include ] ; then ln -s /usr/include/c++/*/ "%BUILD_DIR"/i
+ 
+ # Expose the elf32-i386 libclang.so.15 for use inside the arm target, JB#55042
+ mkdir -p "%BUILD_DIR"/lib
+-SBOX_DISABLE_MAPPING=1 cp /usr/lib/libclang.so.15 "%BUILD_DIR"/lib/
++test -s "%BUILD_DIR"/lib/libclang.so.15
+ echo "export MOZ_LIBCLANG_BINDGEN_PATH='"%BUILD_DIR"/lib/'" >> "$MOZCONFIG"
+ 
+ %ifarch %arm64
+@@ -492,7 +513,7 @@ echo 'LDFLAGS="$FIX_LDFLAGS"' >> "${MOZCONFIG}"
+ echo 'export WRAP_LDFLAGS="$FIX_LDFLAGS"' >> "${MOZCONFIG}"
+ echo 'mk_add_options LDFLAGS="$FIX_LDFLAGS"' >> "${MOZCONFIG}"
+ 
+-RPM_BUILD_NCPUS=`nproc`
++RPM_BUILD_NCPUS=4
+ 
+ export MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=system
+ 

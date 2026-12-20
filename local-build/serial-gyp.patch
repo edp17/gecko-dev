@@ -1,0 +1,27 @@
+diff --git a/python/mozbuild/mozbuild/frontend/reader.py b/python/mozbuild/mozbuild/frontend/reader.py
+index 9d624b37ec..f376208faa 100644
+--- a/python/mozbuild/mozbuild/frontend/reader.py
++++ b/python/mozbuild/mozbuild/frontend/reader.py
+@@ -878,7 +878,21 @@ class BuildReader(object):
+             # (as well as inexistent in older versions). So we cap ourselves
+             # to 60, see https://bugs.python.org/issue26903#msg365886.
+             max_workers = min(max_workers, 60)
+-        self._gyp_worker_pool = ProcessPoolExecutor(max_workers=max_workers)
++        # Avoid multiprocessing deadlocks under Scratchbox2/QEMU.
++        class SerialGypExecutor:
++            def submit(self, fn, *args, **kwargs):
++                from concurrent.futures import Future
++                future = Future()
++                try:
++                    future.set_result(fn(*args, **kwargs))
++                except Exception as exc:
++                    future.set_exception(exc)
++                return future
++
++            def shutdown(self, *args, **kwargs):
++                pass
++
++        self._gyp_worker_pool = SerialGypExecutor()
+         self._gyp_processors = []
+         self._execution_time = 0.0
+         self._file_count = 0
